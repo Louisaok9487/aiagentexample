@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Research Planner Agent</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f7f9fb;
+        }
+        .container {
+            max-width: 900px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+        .card {
+            background-color: #ffffff;
+            border-radius: 12px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
+            padding: 24px;
+        }
+        .agent-status {
+            min-height: 100px;
+            background-color: #eef2ff; /* Light purple-blue */
+            border: 1px dashed #c3dafe;
+            color: #4338ca; /* Darker purple */
+        }
+        button:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container mt-8">
+    <h1 class="text-3xl font-bold text-center mb-6 text-gray-800">
+        Autonomous Research Planner Agent
+    </h1>
+
+    <div class="card">
+        <p class="text-gray-600 mb-4">
+            Ask the agent to research a topic. The agent will autonomously decide if it needs to use its
+            <code class="bg-yellow-100 px-1 rounded text-sm">google_search</code> tool to gather data before providing the final answer.
+        </p>
+
+        <div class="mb-6">
+            <label for="research-prompt" class="block text-lg font-medium text-gray-700 mb-2">Your Research Query:</label>
+            <textarea id="research-prompt" rows="3" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500 transition duration-150 ease-in-out" placeholder="e.g., Summarise the key findings of the latest report on carbon capture technology."></textarea>
+        </div>
+
+        <button id="run-agent-btn" class="w-full bg-indigo-600 text-white font-semibold py-3 rounded-lg hover:bg-indigo-700 transition duration-300 ease-in-out">
+            Run Agent
+        </button>
+    </div>
+
+    <div class="mt-8">
+        <h2 class="text-xl font-semibold mb-3 text-gray-700">Agent Status & Thought Process</h2>
+        <div id="status-log" class="agent-status p-4 rounded-lg text-sm whitespace-pre-wrap">
+            Awaiting instructions...
+        </div>
+    </div>
+
+    <div class="mt-8">
+        <h2 class="text-xl font-semibold mb-3 text-gray-700">Final Agent Output</h2>
+        <div id="final-output" class="card p-5">
+            <p class="text-gray-500">The agent's final answer will appear here.</p>
+        </div>
+    </div>
+
+</div>
+
+<script>
+    // Global variables (MANDATORY for Canvas/iFrame environment)
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+    const apiKey = ""; // Leave as empty string, Canvas will provide it at runtime
+    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+
+    // --- DOM Elements ---
+    const promptInput = document.getElementById('research-prompt');
+    const runButton = document.getElementById('run-agent-btn');
+    const statusLog = document.getElementById('status-log');
+    const finalOutput = document.getElementById('final-output');
+
+    // --- Core Agent Logic ---
+
+    // Utility function for exponential backoff on API calls
+    async function fetchWithBackoff(url, options, maxRetries = 5) {
+        for (let attempt = 0; attempt < maxRetries; attempt++) {
+            try {
+                const response = await fetch(url, options);
+                if (response.status !== 429) { // 429 is Too Many Requests
+                    return response;
+                }
+                // Handle 429: wait and retry
+                const delay = Math.pow(2, attempt) * 1000 + Math.random() * 1000;
+                console.warn(`Attempt ${attempt + 1}: Rate limit hit. Retrying in ${Math.ceil(delay/1000)}s...`);
+                await new Promise(resolve => setTimeout(resolve, delay));
+            } catch (error) {
+                if (attempt === maxRetries - 1) throw error;
+                // For network/connection errors, wait and retry
+                const delay = Math.pow(2, attempt) * 1000 + Math.random() * 1000;
+                console.error(`Attempt ${attempt + 1}: Fetch failed. Retrying in ${Math.ceil(delay/1000)}s...`);
+                await new Promise(resolve => setTimeout(resolve, delay));
+            }
+        }
+        throw new Error('API request failed after multiple retries.');
+    }
+
+    // Main agent execution function
+    async function runAgent() {
+        const userQuery = promptInput.value.trim();
+        if (!userQuery) {
+            statusLog.textContent = 'Please enter a research query.';
+            return;
+        }
+
+        runButton.disabled = true;
+        runButton.textContent = 'Agent Running...';
+        statusLog.textContent = `[INIT] Receiving user query: "${userQuery}"\n`;
+        finalOutput.innerHTML = '<p class="text-gray-500">The agent is currently processing the request and gathering information...</p>';
+
+        const systemPrompt = `
+            You are a highly efficient Research Planner Agent. Your goal is to satisfy the user's research query completely.
+            
+            Your process is as follows:
+            1. **Analyze the Request:** Determine if the request requires external, real-time information.
+            2. **Tool Use (if needed):** If external information is required, use the 'google_search' tool to execute the search and gather the necessary facts. You MUST use this tool to ensure your answer is grounded in current data.
+            3. **Synthesise & Report:** Use all gathered information (or your internal knowledge if no search was needed) to create a concise, structured, and informative final answer.
+            
+            Always adopt a professional and confident tone.
+        `;
+
+        const initialPrompt = `User's Research Query: ${userQuery}. Begin your analysis and execution.`;
+
+        // 1. Initial Call to determine action and execute search
+        statusLog.textContent += `[PLAN] Agent is analysing the query and deciding on tools...\n`;
+
+        const payload = {
+            contents: [{ parts: [{ text: initialPrompt }] }],
+            // Enable Google Search as the tool for the agent
+            tools: [{ "google_search": {} }],
+            systemInstruction: {
+                parts: [{ text: systemPrompt }]
+            },
+        };
+
+        try {
+            const response = await fetchWithBackoff(apiUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+
+            const result = await response.json();
+            const candidate = result.candidates?.[0];
+
+            if (candidate && candidate.content?.parts?.[0]?.text) {
+                const generatedText = candidate.content.parts[0].text;
+                
+                // 2. Extract and display sources (Grounding)
+                let sources = [];
+                const groundingMetadata = candidate.groundingMetadata;
+                if (groundingMetadata && groundingMetadata.groundingAttributions) {
+                    sources = groundingMetadata.groundingAttributions
+                        .map(attribution => ({
+                            uri: attribution.web?.uri,
+                            title: attribution.web?.title,
+                        }))
+                        .filter(source => source.uri && source.title);
+                }
+
+                // 3. Update UI
+                statusLog.textContent += `[EXECUTE] Agent has executed search and synthesised the information.\n[COMPLETE] Final response generated.\n`;
+                finalOutput.innerHTML = `<div class="prose max-w-none">${generatedText}</div>`;
+
+                if (sources.length > 0) {
+                    let sourcesHtml = '<h3 class="text-md font-semibold mt-6 mb-2 text-gray-800">Sources Used:</h3><ul>';
+                    sources.forEach((source, index) => {
+                        sourcesHtml += `<li class="text-sm list-disc ml-5"><a href="${source.uri}" target="_blank" class="text-indigo-600 hover:text-indigo-800">${source.title || source.uri}</a></li>`;
+                    });
+                    sourcesHtml += '</ul>';
+                    finalOutput.innerHTML += sourcesHtml;
+                }
+
+            } else {
+                statusLog.textContent += '[ERROR] The model returned an unexpected or empty response structure.';
+                finalOutput.innerHTML = '<p class="text-red-500 font-semibold">Could not generate a response. Please check the console for errors.</p>';
+            }
+
+        } catch (error) {
+            statusLog.textContent += `\n[FATAL ERROR] An unexpected error occurred: ${error.message}`;
+            finalOutput.innerHTML = '<p class="text-red-500 font-semibold">An API communication error occurred.</p>';
+            console.error(error);
+        } finally {
+            runButton.disabled = false;
+            runButton.textContent = 'Run Agent';
+        }
+    }
+
+    // Attach event listeners
+    runButton.addEventListener('click', runAgent);
+
+</script>
+</body>
+</html>
